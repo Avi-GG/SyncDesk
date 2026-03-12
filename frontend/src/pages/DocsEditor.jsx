@@ -4,6 +4,7 @@ import Quill from "quill";
 import "quill/dist/quill.snow.css";
 import mammoth from "mammoth";
 import JSZip from "jszip";
+import { jsPDF } from "jspdf";
 import { useSocket } from "../context/SocketContext";
 
 // NO MORE QUILL-CURSORS - we'll build our own
@@ -521,7 +522,7 @@ function DocsEditor() {
 					slideXmls.forEach((xmlString, i) => {
 						const xmlDoc = new DOMParser().parseFromString(
 							xmlString,
-							"application/xml"
+							"application/xml",
 						);
 						const textNodes = xmlDoc.getElementsByTagName("a:t");
 						fullText += `\n\n--- Slide ${i + 1} ---\n`;
@@ -541,6 +542,46 @@ function DocsEditor() {
 			reader.readAsText(file);
 		} else {
 			alert("Unsupported file. Use .txt, .md, .docx, or .pptx.");
+		}
+	};
+
+	const handleDownload = async () => {
+		const q = quillRef.current;
+		if (!q) return;
+
+		const safeTitle = roomId || "document";
+		const pdf = new jsPDF({
+			orientation: "portrait",
+			unit: "mm",
+			format: "a4",
+		});
+		const pageWidth = pdf.internal.pageSize.getWidth();
+		const pageHeight = pdf.internal.pageSize.getHeight();
+		const margin = 15;
+		const maxWidth = pageWidth - margin * 2;
+		const text = (q.getText() || "").replace(/\t/g, "    ").trimEnd();
+		const lines = pdf.splitTextToSize(text || " ", maxWidth);
+
+		pdf.setFont("helvetica", "normal");
+		pdf.setFontSize(12);
+
+		let y = margin;
+		const lineHeight = 7;
+
+		for (const line of lines) {
+			if (y > pageHeight - margin) {
+				pdf.addPage();
+				y = margin;
+			}
+			pdf.text(line || " ", margin, y);
+			y += lineHeight;
+		}
+
+		try {
+			pdf.save(`${safeTitle}.pdf`);
+		} catch (error) {
+			console.error(error);
+			alert("Failed to export PDF");
 		}
 	};
 
@@ -578,6 +619,13 @@ function DocsEditor() {
 						className="hidden"
 					/>
 				</label>
+				<button
+					type="button"
+					onClick={handleDownload}
+					className="text-gray-500 bg-white/10 hover:bg-white/20 px-2 py-1 rounded"
+				>
+					⬇️ Download
+				</button>
 			</div>
 
 			<div className="flex-grow container relative" ref={wrapperRef}>

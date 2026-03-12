@@ -53,63 +53,68 @@ io.on("connection", (socket) => {
 	console.log("User connected:", socket.id);
 
 	socket.on("get-document", async ({ docId, userId }) => {
-		if (!docId) return;
-		const document = await findOrCreateDocument(docId, userId);
-		socket.emit("load-document", document.data || "");
+		try {
+			if (!docId) return;
+			const document = await findOrCreateDocument(docId, userId);
+			socket.emit("load-document", document.data || "");
+		} catch (error) {
+			console.error("get-document error:", error);
+			socket.emit("load-document", "");
+		}
 	});
 
 	socket.on("join_room", async ({ roomId, username }) => {
-		socket.join(roomId);
-		socket.data = { ...(socket.data || {}), roomId, username };
-		console.log(`User ${username} (${socket.id}) joined room ${roomId}`);
+		try {
+			socket.join(roomId);
+			socket.data = { ...(socket.data || {}), roomId, username };
+			console.log(`User ${username} (${socket.id}) joined room ${roomId}`);
 
-		// Debug: Log all rooms this socket is now in
-		console.log(
-			`Socket ${socket.id} is now in rooms:`,
-			Array.from(socket.rooms)
-		);
+			console.log(
+				`Socket ${socket.id} is now in rooms:`,
+				Array.from(socket.rooms),
+			);
 
-		// ✅ Track online users without duplicates
-		if (!onlineUsers.has(roomId)) {
-			onlineUsers.set(roomId, new Set());
-		}
-		const roomSet = onlineUsers.get(roomId);
-
-		// Remove any previous entry for the same username
-		for (const userStr of roomSet) {
-			const user = JSON.parse(userStr);
-			if (user.username === username) {
-				roomSet.delete(userStr);
+			if (!onlineUsers.has(roomId)) {
+				onlineUsers.set(roomId, new Set());
 			}
+			const roomSet = onlineUsers.get(roomId);
+
+			for (const userStr of roomSet) {
+				const user = JSON.parse(userStr);
+				if (user.username === username) {
+					roomSet.delete(userStr);
+				}
+			}
+
+			roomSet.add(JSON.stringify({ id: socket.id, username }));
+
+			const usersArray = Array.from(roomSet).map((u) => JSON.parse(u));
+			io.to(roomId).emit("online_users", usersArray);
+			console.log(`Emitted online_users to room ${roomId}:`, usersArray);
+
+			const previousMessages = await ChatMessage.find({ roomId }).sort({
+				timestamp: 1,
+			});
+			socket.emit("previous_messages", previousMessages);
+		} catch (error) {
+			console.error("join_room error:", error);
 		}
-
-		// Add the current connection
-		roomSet.add(JSON.stringify({ id: socket.id, username }));
-
-		// ✅ Emit updated list to room
-		const usersArray = Array.from(roomSet).map((u) => JSON.parse(u));
-		io.to(roomId).emit("online_users", usersArray);
-		console.log(`Emitted online_users to room ${roomId}:`, usersArray);
-
-		// ✅ Send previous chat messages
-		const previousMessages = await ChatMessage.find({ roomId }).sort({
-			timestamp: 1,
-		});
-		socket.emit("previous_messages", previousMessages);
 	});
 
 	socket.on("leave_room", ({ roomId, username }) => {
 		socket.leave(roomId);
 
-		// Remove from onlineUsers[roomId]
-		if (onlineUsers[roomId]) {
-			onlineUsers[roomId] = onlineUsers[roomId].filter(
-				(user) => user.userId !== socket.id
-			);
+		if (roomId && onlineUsers.has(roomId)) {
+			const roomSet = onlineUsers.get(roomId);
+			for (const userStr of roomSet) {
+				const user = JSON.parse(userStr);
+				if (user.id === socket.id || user.username === username) {
+					roomSet.delete(userStr);
+				}
+			}
+			const usersArray = Array.from(roomSet).map((u) => JSON.parse(u));
+			io.to(roomId).emit("online_users", usersArray);
 		}
-
-		// Broadcast updated list to the room
-		io.to(roomId).emit("online_users", onlineUsers[roomId] || []);
 	});
 
 	socket.on("draw_line", ({ roomId, x0, y0, x1, y1, color }) => {
@@ -124,18 +129,22 @@ io.on("connection", (socket) => {
 	});
 
 	socket.on("send_message", async ({ roomId, message, sender }) => {
-		const roomTypingUsers = typingUsers.get(roomId);
-		if (roomTypingUsers && roomTypingUsers.has(sender)) {
-			clearTimeout(roomTypingUsers.get(sender));
-			roomTypingUsers.delete(sender);
-			socket.to(roomId).emit("user-stopped-typing", sender);
+		try {
+			const roomTypingUsers = typingUsers.get(roomId);
+			if (roomTypingUsers && roomTypingUsers.has(sender)) {
+				clearTimeout(roomTypingUsers.get(sender));
+				roomTypingUsers.delete(sender);
+				socket.to(roomId).emit("user-stopped-typing", sender);
+			}
+			await ChatMessage.create({ roomId, message, sender });
+			io.to(roomId).emit("receive_message", {
+				message,
+				sender,
+				senderId: socket.id,
+			});
+		} catch (error) {
+			console.error("send_message error:", error);
 		}
-		await ChatMessage.create({ roomId, message, sender });
-		io.to(roomId).emit("receive_message", {
-			message,
-			sender,
-			senderId: socket.id,
-		});
 	});
 
 	socket.on("code-changed", ({ roomId, code }) => {
@@ -186,12 +195,16 @@ io.on("connection", (socket) => {
 	});
 
 	socket.on("save-document", async ({ roomId, data }) => {
-		if (!roomId) return;
-		await Document.findByIdAndUpdate(
-			roomId,
-			{ data },
-			{ upsert: true, new: true }
-		);
+		try {
+			if (!roomId || typeof data === "undefined") return;
+			await Document.findByIdAndUpdate(
+				roomId,
+				{ data },
+				{ upsert: true, new: true },
+			);
+		} catch (error) {
+			console.error("save-document error:", error);
+		}
 	});
 
 	socket.on(
@@ -212,7 +225,7 @@ io.on("connection", (socket) => {
 				range,
 				isTyping: isTyping || false, // Default to false if not provided
 			});
-		}
+		},
 	);
 
 	socket.on("clear_board", ({ roomId }) => {
