@@ -12,14 +12,16 @@ import { LANGUAGE_VERSIONS } from "../helpers/constants";
 const languages = Object.entries(LANGUAGE_VERSIONS);
 const ACTIVE_COLOR = "blue.400";
 
-const LanguageSelector = ({ language, onSelect }) => {
+const LanguageSelector = ({ language, onSelect, isDisabled = false }) => {
 	return (
-		<Box ml={2} mb={4}>
+		<Box ml={2}>
 			<Text mb={2} fontSize="lg">
 				Language:
 			</Text>
 			<Menu isLazy>
-				<MenuButton as={Button}>{language}</MenuButton>
+				<MenuButton as={Button} isDisabled={isDisabled}>
+					{language}
+				</MenuButton>
 				<MenuList bg="#110c1b">
 					{languages.map(([lang, version]) => (
 						<MenuItem

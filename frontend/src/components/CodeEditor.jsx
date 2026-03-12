@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Box, HStack } from "@chakra-ui/react";
+import { Box, Button, HStack, Text } from "@chakra-ui/react";
 import { Editor } from "@monaco-editor/react";
 import LanguageSelector from "./LanguageSelector";
 import Output from "./Output";
@@ -38,6 +38,8 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 
 	const debounceRef = useRef(null);
 	const userColorMap = useRef({});
+	const [mode, setMode] = useState("preview");
+	const [codeLock, setCodeLock] = useState(null);
 
 	// Save to sessionStorage whenever value or language changes
 	useEffect(() => {
@@ -80,11 +82,18 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 		if (position) editorRef.current.setPosition(position);
 	};
 
+	const isEditing = codeLock?.userId === socket?.id;
+	const isReadOnly = mode !== "edit" || !isEditing;
+	const editorStatusText = codeLock
+		? `${codeLock.username} is editing right now`
+		: "No one is editing right now";
+
 	// Socket listeners
 	useEffect(() => {
 		if (!socket || !editorUsername) return;
 
 		socket.emit("join_room", { roomId, username: editorUsername });
+		socket.emit("get-editor-lock-state", { roomId, editorType: "code" });
 
 		const onCodeChanged = (newCode) => {
 			if (typeof newCode !== "string" || valueRef.current === newCode) return;
@@ -127,6 +136,22 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 			}));
 		};
 
+		const onEditorLockState = ({ editorType, lock }) => {
+			if (editorType !== "code") return;
+			setCodeLock(lock);
+			if (!lock) {
+				setMode((current) => (current === "edit" ? "preview" : current));
+				return;
+			}
+			setMode(lock.userId === socket.id ? "edit" : "preview");
+		};
+
+		const onEditorLockDenied = ({ editorType, lock }) => {
+			if (editorType !== "code") return;
+			setCodeLock(lock || null);
+			setMode("preview");
+		};
+
 		const onUserLeft = (leftId) => {
 			setUserCursors((prev) => {
 				const updated = { ...prev };
@@ -146,11 +171,15 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 		socket.off("code-changed", onCodeChanged);
 		socket.off("language-changed", onLanguageChanged);
 		socket.off("cursor-position", onCursorPosition);
+		socket.off("editor-lock-state", onEditorLockState);
+		socket.off("editor-lock-denied", onEditorLockDenied);
 		socket.off("user-left", onUserLeft);
 
 		socket.on("code-changed", onCodeChanged);
 		socket.on("language-changed", onLanguageChanged);
 		socket.on("cursor-position", onCursorPosition);
+		socket.on("editor-lock-state", onEditorLockState);
+		socket.on("editor-lock-denied", onEditorLockDenied);
 		socket.on("user-left", onUserLeft);
 
 		return () => {
@@ -158,9 +187,16 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 			socket.off("code-changed", onCodeChanged);
 			socket.off("language-changed", onLanguageChanged);
 			socket.off("cursor-position", onCursorPosition);
+			socket.off("editor-lock-state", onEditorLockState);
+			socket.off("editor-lock-denied", onEditorLockDenied);
 			socket.off("user-left", onUserLeft);
 		};
 	}, [socket, roomId, editorUsername]);
+
+	useEffect(() => {
+		if (!editorRef.current) return;
+		editorRef.current.updateOptions({ readOnly: isReadOnly });
+	}, [isReadOnly]);
 
 	const injectCSSClass = (cursorClassName, selectionClassName, color, label, position) => {
 		const existingStyle = document.querySelector(
@@ -337,6 +373,7 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 	};
 
 	const handleCodeChange = (newValue) => {
+		if (isReadOnly) return;
 		const nextValue = newValue || "";
 		valueRef.current = nextValue;
 		setValue(nextValue);
@@ -345,6 +382,22 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 			if (!socket) return;
 			socket.emit("code-changed", { roomId, code: nextValue });
 		}, 300);
+	};
+
+	const handlePreviewMode = () => {
+		setMode("preview");
+		if (socket && codeLock?.userId === socket.id) {
+			socket.emit("release-editor-lock", { roomId, editorType: "code" });
+		}
+	};
+
+	const handleEditMode = () => {
+		if (!socket) return;
+		socket.emit("acquire-editor-lock", {
+			roomId,
+			editorType: "code",
+			username: editorUsername,
+		});
 	};
 
 	return (
@@ -385,15 +438,48 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 			<Box>
 				<HStack spacing={4}>
 					<Box w="50%">
-						<LanguageSelector
-							language={language}
-							onSelect={handleLanguageChange}
-						/>
+						<HStack justify="space-between" align="flex-start" mb={4}>
+							<Box>
+								<LanguageSelector
+									language={language}
+									onSelect={handleLanguageChange}
+									isDisabled={isReadOnly}
+								/>
+								<Text mt={2} ml={2} fontSize="sm" color="gray.400">
+									{editorStatusText}
+								</Text>
+							</Box>
+							<HStack spacing={2}>
+								<Button
+									size="sm"
+									bg={mode === "preview" ? "whiteAlpha.900" : "whiteAlpha.300"}
+									color={mode === "preview" ? "gray.900" : "gray.500"}
+									borderWidth="1px"
+									borderColor={mode === "preview" ? "whiteAlpha.700" : "whiteAlpha.400"}
+									_hover={{
+										bg:
+											mode === "preview" ? "whiteAlpha.800" : "whiteAlpha.400",
+									}}
+									onClick={handlePreviewMode}
+								>
+									Preview
+								</Button>
+								<Button
+									size="sm"
+									colorScheme="orange"
+									variant={mode === "edit" ? "solid" : "outline"}
+									onClick={handleEditMode}
+									isDisabled={!!codeLock && codeLock.userId !== socket?.id}
+								>
+									Edit
+								</Button>
+							</HStack>
+						</HStack>
 						<Editor
 							height="75vh"
 							language={language}
 							theme="vs-dark"
-							options={{ minimap: { enabled: false } }}
+							options={{ minimap: { enabled: false }, readOnly: isReadOnly }}
 							defaultValue={value || CODE_SNIPPETS[language]}
 							onMount={handleEditorMount}
 							onChange={handleCodeChange}

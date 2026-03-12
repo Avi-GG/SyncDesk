@@ -45,6 +45,7 @@ const roomLanguages = new Map(); // roomId -> current code language
 const roomCodeByLanguage = new Map(); // roomId -> { [language]: code }
 const roomDocuments = new Map(); // roomId -> latest docs snapshot
 const roomWhiteboards = new Map(); // roomId -> latest whiteboard image
+const editorLocks = new Map(); // `${roomId}:${editorType}` -> { userId, username }
 
 const documents = {}; // In-memory store
 
@@ -52,6 +53,22 @@ const getUserRoleForDoc = (doc, userId) => {
 	if (!doc || !doc.collaborators) return null;
 	const collab = doc.collaborators.find((c) => c.userId.toString() === userId);
 	return collab ? collab.role : null;
+};
+
+const getEditorLockKey = (roomId, editorType) => `${roomId}:${editorType}`;
+
+const releaseLocksForSocket = (socket, roomIdOverride) => {
+	for (const [key, lock] of editorLocks.entries()) {
+		if (lock.userId !== socket.id) continue;
+		const [lockRoomId, editorType] = key.split(":");
+		const roomId = roomIdOverride || lockRoomId;
+		editorLocks.delete(key);
+		io.to(roomId).emit("editor-lock-state", {
+			roomId,
+			editorType,
+			lock: null,
+		});
+	}
 };
 
 io.on("connection", (socket) => {
@@ -123,6 +140,7 @@ io.on("connection", (socket) => {
 	});
 
 	socket.on("leave_room", ({ roomId, username }) => {
+		releaseLocksForSocket(socket, roomId);
 		socket.leave(roomId);
 
 		if (roomId && onlineUsers.has(roomId)) {
@@ -188,6 +206,50 @@ io.on("connection", (socket) => {
 		roomLanguageCodes[language] = code;
 		roomCodeByLanguage.set(roomId, roomLanguageCodes);
 		socket.to(roomId).emit("language-changed", { language, code });
+	});
+
+	socket.on("get-editor-lock-state", ({ roomId, editorType }) => {
+		if (!roomId || !editorType) return;
+		const key = getEditorLockKey(roomId, editorType);
+		socket.emit("editor-lock-state", {
+			roomId,
+			editorType,
+			lock: editorLocks.get(key) || null,
+		});
+	});
+
+	socket.on("acquire-editor-lock", ({ roomId, editorType, username }) => {
+		if (!roomId || !editorType || !username) return;
+		const key = getEditorLockKey(roomId, editorType);
+		const existingLock = editorLocks.get(key);
+		if (existingLock && existingLock.userId !== socket.id) {
+			socket.emit("editor-lock-denied", {
+				roomId,
+				editorType,
+				lock: existingLock,
+			});
+			return;
+		}
+		const nextLock = { userId: socket.id, username };
+		editorLocks.set(key, nextLock);
+		io.to(roomId).emit("editor-lock-state", {
+			roomId,
+			editorType,
+			lock: nextLock,
+		});
+	});
+
+	socket.on("release-editor-lock", ({ roomId, editorType }) => {
+		if (!roomId || !editorType) return;
+		const key = getEditorLockKey(roomId, editorType);
+		const existingLock = editorLocks.get(key);
+		if (!existingLock || existingLock.userId !== socket.id) return;
+		editorLocks.delete(key);
+		io.to(roomId).emit("editor-lock-state", {
+			roomId,
+			editorType,
+			lock: null,
+		});
 	});
 
 	socket.on("user-typing", ({ roomId, username }) => {
@@ -310,6 +372,7 @@ io.on("connection", (socket) => {
 			// Notify other users to remove this user's cursor
 			socket.to(roomId).emit("user-cursor-removed", socket.id);
 		}
+		releaseLocksForSocket(socket, roomId);
 		console.log("User disconnected:", socket.id);
 
 		// ✅ Remove user from onlineUsers map

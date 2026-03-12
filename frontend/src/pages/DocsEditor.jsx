@@ -251,6 +251,8 @@ function DocsEditor() {
 	const quillRef = useRef(null);
 	const [quillReady, setQuillReady] = useState(false);
 	const [remoteCursors, setRemoteCursors] = useState({});
+	const [mode, setMode] = useState("preview");
+	const [docsLock, setDocsLock] = useState(null);
 
 	const userId =
 		localStorage.getItem("userId") || localStorage.getItem("id") || null;
@@ -258,6 +260,11 @@ function DocsEditor() {
 		localStorage.getItem("username") ||
 		localStorage.getItem("userEmail") ||
 		`user-${userId || Math.random().toString(36).substr(2, 9)}`;
+	const isEditing = docsLock?.userId === socket?.id;
+	const isReadOnly = mode !== "edit" || !isEditing;
+	const editorStatusText = docsLock
+		? `${docsLock.username} is editing right now`
+		: "No one is editing right now";
 
 	/* -------------------------
      Initialize Quill (NO CURSORS MODULE)
@@ -282,6 +289,7 @@ function DocsEditor() {
 				toolbar: TOOLBAR_OPTIONS,
 				// NO CURSORS MODULE!
 			},
+			readOnly: true,
 		});
 
 		quillRef.current = quill;
@@ -303,6 +311,7 @@ function DocsEditor() {
 		if (!socket || !quillReady || !roomId) return;
 
 		socket.emit("join_room", { roomId, username });
+		socket.emit("get-editor-lock-state", { roomId, editorType: "docs" });
 		socket.emit("get-document", { docId: roomId, userId });
 
 		const loadHandler = (doc) => {
@@ -315,7 +324,7 @@ function DocsEditor() {
 			} else {
 				q.setText("");
 			}
-			q.enable();
+			q.enable(!isReadOnly);
 			q.setSelection(0);
 		};
 
@@ -452,6 +461,39 @@ function DocsEditor() {
 		};
 	}, [socket, quillReady, onlineUsers]);
 
+	useEffect(() => {
+		if (!socket || !roomId) return;
+
+		const onEditorLockState = ({ editorType, lock }) => {
+			if (editorType !== "docs") return;
+			setDocsLock(lock);
+			if (!lock) {
+				setMode((current) => (current === "edit" ? "preview" : current));
+				return;
+			}
+			setMode(lock.userId === socket.id ? "edit" : "preview");
+		};
+
+		const onEditorLockDenied = ({ editorType, lock }) => {
+			if (editorType !== "docs") return;
+			setDocsLock(lock || null);
+			setMode("preview");
+		};
+
+		socket.on("editor-lock-state", onEditorLockState);
+		socket.on("editor-lock-denied", onEditorLockDenied);
+
+		return () => {
+			socket.off("editor-lock-state", onEditorLockState);
+			socket.off("editor-lock-denied", onEditorLockDenied);
+		};
+	}, [socket, roomId]);
+
+	useEffect(() => {
+		if (!quillRef.current) return;
+		quillRef.current.enable(!isReadOnly);
+	}, [isReadOnly]);
+
 	/* -------------------------
      Sync text (same as before)
      ------------------------- */
@@ -496,7 +538,7 @@ function DocsEditor() {
 	const handleFileImport = (e) => {
 		const file = e.target.files?.[0];
 		const q = quillRef.current;
-		if (!file || !q) return;
+		if (!file || !q || isReadOnly) return;
 
 		const getInsertIndex = () => {
 			const selection = q.getSelection();
@@ -596,6 +638,22 @@ function DocsEditor() {
 		}
 	};
 
+	const handlePreviewMode = () => {
+		setMode("preview");
+		if (socket && docsLock?.userId === socket.id) {
+			socket.emit("release-editor-lock", { roomId, editorType: "docs" });
+		}
+	};
+
+	const handleEditMode = () => {
+		if (!socket) return;
+		socket.emit("acquire-editor-lock", {
+			roomId,
+			editorType: "docs",
+			username,
+		});
+	};
+
 	return (
 		<div className="w-full bg-[#0f0a19] p-2 min-h-screen flex flex-col">
 			<div className="text-white">
@@ -624,23 +682,62 @@ function DocsEditor() {
 					))}
 				</div>
 			</div>
-			<div className="p-2 border-b flex items-center gap-2">
-				<label className="cursor-pointer text-gray-500 bg-white/10 hover:bg-white/20 px-2 py-1 rounded">
-					📁 Import
-					<input
-						type="file"
-						onChange={handleFileImport}
-						accept=".txt,.md,.docx,.pptx"
-						className="hidden"
-					/>
-				</label>
-				<button
-					type="button"
-					onClick={handleDownload}
-					className="text-gray-500 bg-white/10 hover:bg-white/20 px-2 py-1 rounded"
-				>
-					⬇️ Download
-				</button>
+			<div className="p-2 border-b flex items-center justify-between gap-4">
+				<div className="flex items-center gap-2 flex-wrap">
+					<label
+						className={`text-gray-500 bg-white/10 px-2 py-1 rounded ${
+							isReadOnly
+								? "cursor-not-allowed opacity-50"
+								: "cursor-pointer hover:bg-white/20"
+						}`}
+					>
+						📁 Import
+						<input
+							type="file"
+							onChange={handleFileImport}
+							accept=".txt,.md,.docx,.pptx"
+							className="hidden"
+							disabled={isReadOnly}
+						/>
+					</label>
+					<button
+						type="button"
+						onClick={handleDownload}
+						className="text-gray-500 bg-white/10 hover:bg-white/20 px-2 py-1 rounded"
+					>
+						⬇️ Download
+					</button>
+					<p className="text-sm text-gray-400">{editorStatusText}</p>
+				</div>
+				<div className="flex items-center gap-2">
+					<button
+						type="button"
+						onClick={handlePreviewMode}
+						className={`px-3 py-1 rounded border ${
+							mode === "preview"
+								? "bg-white text-gray-900 border-white"
+								: "bg-white/10 text-gray-500 border-white/20"
+						}`}
+					>
+						Preview
+					</button>
+					<button
+						type="button"
+						onClick={handleEditMode}
+						disabled={!!docsLock && docsLock.userId !== socket?.id}
+						className={`px-3 py-1 rounded border ${
+							mode === "edit"
+								? "bg-orange-500 text-white border-orange-500"
+								: "bg-transparent text-gray-400 border-white/20"
+						} ${
+							!!docsLock && docsLock.userId !== socket?.id
+								? "opacity-50 cursor-not-allowed"
+								: ""
+						}`}
+					>
+						Edit
+					</button>
+				</div>
 			</div>
 
 			<div className="flex-grow w-full min-w-0 relative" ref={wrapperRef}>
