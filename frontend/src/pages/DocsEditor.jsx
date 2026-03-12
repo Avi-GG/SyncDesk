@@ -37,6 +37,13 @@ const getUserColor = (username) => {
 	return colors[Math.abs(hash) % colors?.length];
 };
 
+const resolveUserColor = (onlineUsers, socketId, username) => {
+	const matchedUser = onlineUsers?.find(
+		(user) => user.id === socketId || user.username === username,
+	);
+	return getUserColor(matchedUser?.username || username || socketId);
+};
+
 // Custom cursor overlay component with selection highlighting
 const CursorOverlay = ({ cursors, quillRef }) => {
 	const [positions, setPositions] = useState({});
@@ -412,7 +419,7 @@ function DocsEditor() {
 				length: Math.max(0, Math.min(range.length || 0, len - range.index)),
 			};
 
-			const color = getUserColor(remoteUsername || socketId);
+			const color = resolveUserColor(onlineUsers, socketId, remoteUsername);
 			const displayName = `${remoteUsername || socketId}`;
 
 			setRemoteCursors((prev) => ({
@@ -443,7 +450,7 @@ function DocsEditor() {
 			socket.off("user-cursor-removed", onCursorRemoved);
 			socket.off("disconnect");
 		};
-	}, [socket, quillReady]);
+	}, [socket, quillReady, onlineUsers]);
 
 	/* -------------------------
      Sync text (same as before)
@@ -454,7 +461,11 @@ function DocsEditor() {
 
 		const textHandler = (delta, oldDelta, source) => {
 			if (source !== "user") return;
-			socket.emit("send-changes", { roomId, delta });
+			socket.emit("send-changes", {
+				roomId,
+				delta,
+				contents: q.getContents(),
+			});
 		};
 		q.on("text-change", textHandler);
 		return () => q.off("text-change", textHandler);
@@ -586,7 +597,7 @@ function DocsEditor() {
 	};
 
 	return (
-		<div className="bg-[#0f0a19] p-2 min-h-screen flex flex-col">
+		<div className="w-full bg-[#0f0a19] p-2 min-h-screen flex flex-col">
 			<div className="text-white">
 				<h4>Online Users:</h4>
 				<div className="m-3 flex flex-wrap">
@@ -601,7 +612,11 @@ function DocsEditor() {
 									width: 10,
 									height: 10,
 									borderRadius: "50%",
-									backgroundColor: getUserColor(user.username),
+									backgroundColor: resolveUserColor(
+										onlineUsers,
+										user.id,
+										user.username,
+									),
 								}}
 							/>
 							{user.username}
@@ -628,7 +643,7 @@ function DocsEditor() {
 				</button>
 			</div>
 
-			<div className="flex-grow container relative" ref={wrapperRef}>
+			<div className="flex-grow w-full min-w-0 relative" ref={wrapperRef}>
 				{quillReady && (
 					<CursorOverlay cursors={remoteCursors} quillRef={quillRef} />
 				)}

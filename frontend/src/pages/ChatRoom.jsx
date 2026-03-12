@@ -165,11 +165,11 @@ const ChatRoom = () => {
 				</div>
 			</div>
 
-			<div className="flex gap-4 w-full">
-				<div className="w-8.5/12">
+			<div className="flex flex-col xl:flex-row gap-4 w-full">
+				<div className="w-full xl:w-8/12 min-w-0">
 					<Whiteboard roomId={roomId} userColors={userColors} />
 				</div>
-				<div className="w-3.5/12">
+				<div className="w-full xl:w-4/12 min-w-0">
 					<div className="border w-full h-96 overflow-y-auto p-2 mb-4 rounded-lg bg-[#1c1c1c] text-white">
 						{messages.map((msg, i) => (
 							<div key={i} className="mb-1">

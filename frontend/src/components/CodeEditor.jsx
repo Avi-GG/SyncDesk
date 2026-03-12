@@ -7,20 +7,27 @@ import { CODE_SNIPPETS } from "../helpers/constants";
 import { useSocket } from "../context/SocketContext";
 
 const COLORS = ["#FF5733", "#33C1FF", "#9B59B6", "#2ECC71", "#F1C40F"];
+const getCodeStorageKey = (roomId, language) => `code_${roomId}_${language}`;
 
 const CodeEditor = ({ roomId = "default-room", username }) => {
 	const { socket, onlineUsers } = useSocket();
 	const editorRef = useRef(null);
-
-	// Initialize state from sessionStorage if available
-	const [value, setValue] = useState(() => {
-		const savedCode = sessionStorage.getItem(`code_${roomId}`);
-		return savedCode || "";
-	});
+	const valueRef = useRef("");
+	const languageRef = useRef("");
 
 	const [language, setLanguage] = useState(() => {
 		const savedLanguage = sessionStorage.getItem(`language_${roomId}`);
 		return savedLanguage || "javascript";
+	});
+	languageRef.current = language;
+
+	// Initialize state from sessionStorage if available
+	const [value, setValue] = useState(() => {
+		const savedLanguage = sessionStorage.getItem(`language_${roomId}`) || "javascript";
+		const savedCode = sessionStorage.getItem(
+			getCodeStorageKey(roomId, savedLanguage)
+		);
+		return savedCode || CODE_SNIPPETS[savedLanguage] || "";
 	});
 
 	const [userCursors, setUserCursors] = useState({});
@@ -34,12 +41,13 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 
 	// Save to sessionStorage whenever value or language changes
 	useEffect(() => {
-		if (value) {
-			sessionStorage.setItem(`code_${roomId}`, value);
-		}
-	}, [value, roomId]);
+		valueRef.current = value || "";
+		sessionStorage.setItem(getCodeStorageKey(roomId, language), value || "");
+		sessionStorage.setItem(`code_${roomId}`, value || "");
+	}, [value, roomId, language]);
 
 	useEffect(() => {
+		languageRef.current = language;
 		sessionStorage.setItem(`language_${roomId}`, language);
 	}, [language, roomId]);
 
@@ -65,6 +73,13 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 		return userColorMap.current[id];
 	};
 
+	const applyEditorValue = (nextValue, preservePosition = true) => {
+		if (!editorRef.current || editorRef.current.getValue() === nextValue) return;
+		const position = preservePosition ? editorRef.current.getPosition() : null;
+		editorRef.current.setValue(nextValue);
+		if (position) editorRef.current.setPosition(position);
+	};
+
 	// Socket listeners
 	useEffect(() => {
 		if (!socket || !editorUsername) return;
@@ -72,23 +87,40 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 		socket.emit("join_room", { roomId, username: editorUsername });
 
 		const onCodeChanged = (newCode) => {
-			if (editorRef.current && editorRef.current.getValue() !== newCode) {
-				const pos = editorRef.current.getPosition();
-				editorRef.current.setValue(newCode);
-				if (pos) editorRef.current.setPosition(pos);
-			}
+			if (typeof newCode !== "string" || valueRef.current === newCode) return;
+			valueRef.current = newCode;
+			setValue(newCode);
+			sessionStorage.setItem(
+				getCodeStorageKey(roomId, languageRef.current),
+				newCode
+			);
+			applyEditorValue(newCode);
+		};
+
+		const onLanguageChanged = ({ language: nextLanguage, code }) => {
+			if (!nextLanguage || typeof code !== "string") return;
+			languageRef.current = nextLanguage;
+			setLanguage(nextLanguage);
+			valueRef.current = code;
+			setValue(code);
+			sessionStorage.setItem(`language_${roomId}`, nextLanguage);
+			sessionStorage.setItem(getCodeStorageKey(roomId, nextLanguage), code);
+			sessionStorage.setItem(`code_${roomId}`, code);
+			applyEditorValue(code, false);
 		};
 
 		const onCursorPosition = ({
 			userId,
 			username: remoteUsername,
 			position,
+			selection,
 		}) => {
 			if (!position || !position.lineNumber || !position.column) return;
 			setUserCursors((prev) => ({
 				...prev,
 				[userId]: {
 					position,
+					selection,
 					username: remoteUsername,
 					color: assignColor(userId),
 				},
@@ -112,24 +144,27 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 		};
 
 		socket.off("code-changed", onCodeChanged);
+		socket.off("language-changed", onLanguageChanged);
 		socket.off("cursor-position", onCursorPosition);
 		socket.off("user-left", onUserLeft);
 
 		socket.on("code-changed", onCodeChanged);
+		socket.on("language-changed", onLanguageChanged);
 		socket.on("cursor-position", onCursorPosition);
 		socket.on("user-left", onUserLeft);
 
 		return () => {
 			socket.emit("leave_room", { roomId, username: editorUsername });
 			socket.off("code-changed", onCodeChanged);
+			socket.off("language-changed", onLanguageChanged);
 			socket.off("cursor-position", onCursorPosition);
 			socket.off("user-left", onUserLeft);
 		};
 	}, [socket, roomId, editorUsername]);
 
-	const injectCSSClass = (className, color, label, position) => {
+	const injectCSSClass = (cursorClassName, selectionClassName, color, label, position) => {
 		const existingStyle = document.querySelector(
-			`style[data-user="${className}"]`
+			`style[data-user="${cursorClassName}"]`
 		);
 		if (existingStyle) existingStyle.remove();
 
@@ -140,9 +175,9 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 		const leftPosition = isAtStart ? "10px" : "0";
 
 		const style = document.createElement("style");
-		style.setAttribute("data-user", className);
+		style.setAttribute("data-user", cursorClassName);
 		style.innerHTML = `
-      .${className}::after {
+      .${cursorClassName}::after {
         content: "${label}";
         position: absolute;
         background: ${color};
@@ -163,7 +198,7 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .${className} {
+      .${cursorClassName} {
         border-left: 2px solid ${color};
         margin-left: -1px;
         box-sizing: border-box;
@@ -171,22 +206,32 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
         position: relative;
         overflow: visible;
       }
+      .${selectionClassName} {
+        background: ${color}33;
+      }
     `;
 		document.head.appendChild(style);
 	};
 
 	const handleEditorMount = (editor) => {
 		editorRef.current = editor;
+		valueRef.current = editor.getValue();
 		editor.focus();
 
-		editor.onDidChangeCursorPosition((e) => {
-			const position = e.position;
+		editor.onDidChangeCursorSelection((e) => {
+			const position = e.selection.getPosition();
 			if (!socket || !editorUsername) return;
 			socket.emit("cursor-position", {
 				roomId,
 				userId: socket.id,
 				username: editorUsername,
 				position,
+				selection: {
+					startLineNumber: e.selection.startLineNumber,
+					startColumn: e.selection.startColumn,
+					endLineNumber: e.selection.endLineNumber,
+					endColumn: e.selection.endColumn,
+				},
 			});
 		});
 	};
@@ -198,16 +243,48 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 
 		const decorations = Object.entries(userCursors)
 			.filter(([id]) => id !== (socket?.id || ""))
-			.map(([userId, { position, color, username: remoteUsername }]) => {
+			.flatMap(
+				([userId, { position, selection, color, username: remoteUsername }]) => {
 				if (!position || !position.lineNumber || !position.column) return null;
 
-				const className = `remote-cursor-${String(userId).replace(
+				const safeUserId = String(userId).replace(
 					/[^a-zA-Z0-9]/g,
 					"_"
-				)}`;
-				injectCSSClass(className, color, remoteUsername, position);
+				);
+				const cursorClassName = `remote-cursor-${safeUserId}`;
+				const selectionClassName = `remote-selection-${safeUserId}`;
+				injectCSSClass(
+					cursorClassName,
+					selectionClassName,
+					color,
+					remoteUsername,
+					position
+				);
 
-				return {
+				const userDecorations = [];
+				const hasSelection =
+					selection &&
+					(selection.startLineNumber !== selection.endLineNumber ||
+						selection.startColumn !== selection.endColumn);
+
+				if (hasSelection) {
+					userDecorations.push({
+						range: new window.monaco.Range(
+							selection.startLineNumber,
+							selection.startColumn,
+							selection.endLineNumber,
+							selection.endColumn
+						),
+						options: {
+							className: selectionClassName,
+							stickiness:
+								window.monaco.editor.TrackedRangeStickiness
+									.NeverGrowsWhenTypingAtEdges,
+						},
+					});
+				}
+
+				userDecorations.push({
 					range: new window.monaco.Range(
 						position.lineNumber,
 						position.column,
@@ -215,14 +292,16 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 						position.column
 					),
 					options: {
-						className,
-						afterContentClassName: className,
-						inlineClassName: className,
+						className: cursorClassName,
+						afterContentClassName: cursorClassName,
+						inlineClassName: cursorClassName,
 						stickiness:
 							window.monaco.editor.TrackedRangeStickiness
 								.NeverGrowsWhenTypingAtEdges,
 					},
-				};
+				});
+
+				return userDecorations;
 			})
 			.filter(Boolean);
 
@@ -237,20 +316,34 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 	}, [userCursors, socket?.id]);
 
 	const handleLanguageChange = (lang) => {
+		const nextValue =
+			sessionStorage.getItem(getCodeStorageKey(roomId, lang)) ||
+			CODE_SNIPPETS[lang] ||
+			"";
+
+		languageRef.current = lang;
 		setLanguage(lang);
-		// Only set to default snippet if there's no saved code
-		const savedCode = sessionStorage.getItem(`code_${roomId}`);
-		if (!savedCode) {
-			setValue(CODE_SNIPPETS[lang] || "");
+		setValue(nextValue);
+		valueRef.current = nextValue;
+		sessionStorage.setItem(`language_${roomId}`, lang);
+		sessionStorage.setItem(getCodeStorageKey(roomId, lang), nextValue);
+		sessionStorage.setItem(`code_${roomId}`, nextValue);
+		applyEditorValue(nextValue, false);
+		clearTimeout(debounceRef.current);
+		if (socket) {
+			socket.emit("language-changed", { roomId, language: lang, code: nextValue });
+			socket.emit("code-changed", { roomId, code: nextValue });
 		}
 	};
 
 	const handleCodeChange = (newValue) => {
-		setValue(newValue);
+		const nextValue = newValue || "";
+		valueRef.current = nextValue;
+		setValue(nextValue);
 		clearTimeout(debounceRef.current);
 		debounceRef.current = setTimeout(() => {
 			if (!socket) return;
-			socket.emit("code-changed", { roomId, code: newValue });
+			socket.emit("code-changed", { roomId, code: nextValue });
 		}, 300);
 	};
 
@@ -302,7 +395,6 @@ const CodeEditor = ({ roomId = "default-room", username }) => {
 							theme="vs-dark"
 							options={{ minimap: { enabled: false } }}
 							defaultValue={value || CODE_SNIPPETS[language]}
-							value={value}
 							onMount={handleEditorMount}
 							onChange={handleCodeChange}
 						/>

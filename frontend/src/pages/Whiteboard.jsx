@@ -28,6 +28,14 @@ const Whiteboard = ({ roomId, userColors }) => {
 		}
 	};
 
+	const emitWhiteboardSnapshot = () => {
+		if (!socket || !canvasRef.current) return;
+		socket.emit("save-whiteboard", {
+			roomId,
+			imageData: canvasRef.current.toDataURL(),
+		});
+	};
+
 	// Function to load canvas from sessionStorage (silently, no socket emissions)
 	const loadCanvasFromSession = () => {
 		const savedCanvas = sessionStorage.getItem(`whiteboard_${roomId}`);
@@ -68,6 +76,9 @@ const Whiteboard = ({ roomId, userColors }) => {
 		canvas.width = 1000;
 		canvas.height = 500;
 		canvas.style.border = "1px solid #000";
+		canvas.style.width = "100%";
+		canvas.style.maxWidth = "1000px";
+		canvas.style.height = "auto";
 
 		const ctx = canvas.getContext("2d");
 		ctx.lineCap = "round";
@@ -76,12 +87,39 @@ const Whiteboard = ({ roomId, userColors }) => {
 		ctx.strokeStyle = color;
 		ctxRef.current = ctx;
 
-		// Load saved canvas after setting up context
-		setTimeout(() => loadCanvasFromSession(), 100);
+		const applyCanvasImage = (imageData) => {
+			if (!canvasRef.current || !ctxRef.current) return;
+			if (!imageData) {
+				ctxRef.current.clearRect(0, 0, canvas.width, canvas.height);
+				sessionStorage.removeItem(`whiteboard_${roomId}`);
+				setHistory([]);
+				return;
+			}
+
+			const img = new Image();
+			img.onload = () => {
+				ctxRef.current.clearRect(0, 0, canvas.width, canvas.height);
+				ctxRef.current.drawImage(img, 0, 0);
+				sessionStorage.setItem(`whiteboard_${roomId}`, imageData);
+				saveHistory();
+			};
+			img.src = imageData;
+		};
+
+		socket.emit("get-whiteboard", { roomId });
+		const loadWhiteboardState = ({ imageData }) => {
+			if (imageData) {
+				applyCanvasImage(imageData);
+				return;
+			}
+			loadCanvasFromSession();
+		};
+		socket.on("whiteboard-state", loadWhiteboardState);
 
 		// listen for freehand lines from others
 		socket.on("draw_line", ({ x0, y0, x1, y1, color }) => {
 			drawLine(x0, y0, x1, y1, color, false);
+			saveCanvasToSession();
 			// Save state after receiving remote drawing
 			setTimeout(() => saveHistory(), 0);
 		});
@@ -89,6 +127,7 @@ const Whiteboard = ({ roomId, userColors }) => {
 		// listen for shapes from others
 		socket.on("draw_shape", ({ shape, x0, y0, x1, y1, color }) => {
 			drawShape(shape, x0, y0, x1, y1, color, false);
+			saveCanvasToSession();
 			// Save state after receiving remote shape
 			setTimeout(() => saveHistory(), 0);
 		});
@@ -96,6 +135,7 @@ const Whiteboard = ({ roomId, userColors }) => {
 		// listen for fill from others
 		socket.on("fill_area", ({ x, y, color }) => {
 			fillArea(x, y, color, false);
+			saveCanvasToSession();
 			// Save state after receiving remote fill
 			setTimeout(() => saveHistory(), 0);
 		});
@@ -116,6 +156,7 @@ const Whiteboard = ({ roomId, userColors }) => {
 				img.onload = () => {
 					ctxRef.current.clearRect(0, 0, canvas.width, canvas.height);
 					ctxRef.current.drawImage(img, 0, 0);
+					sessionStorage.setItem(`whiteboard_${roomId}`, imageData);
 					// Save this state to history after remote undo
 					setTimeout(() => saveHistory(), 0);
 				};
@@ -162,6 +203,7 @@ const Whiteboard = ({ roomId, userColors }) => {
 			socket.off("clear_board");
 			socket.off("undo_action");
 			socket.off("drawing_cursor");
+			socket.off("whiteboard-state", loadWhiteboardState);
 			document.querySelectorAll("[id^='cursor-']").forEach((el) => el.remove());
 		};
 	}, [socket, roomId, userColors]);
@@ -179,6 +221,7 @@ const Whiteboard = ({ roomId, userColors }) => {
 
 		// Update your own sessionStorage
 		saveCanvasToSession();
+		emitWhiteboardSnapshot();
 	};
 
 	const clearAll = () => {
@@ -193,6 +236,7 @@ const Whiteboard = ({ roomId, userColors }) => {
 		sessionStorage.removeItem(`whiteboard_${roomId}`);
 		// Clear history as well
 		setHistory([]);
+		socket.emit("save-whiteboard", { roomId, imageData: null });
 	};
 
 	const drawLine = (x0, y0, x1, y1, colorToUse, emit) => {
@@ -217,6 +261,7 @@ const Whiteboard = ({ roomId, userColors }) => {
 			});
 			// Only save YOUR own drawings
 			saveCanvasToSession();
+			emitWhiteboardSnapshot();
 		}
 	};
 
@@ -265,6 +310,7 @@ const Whiteboard = ({ roomId, userColors }) => {
 			});
 			// Only save YOUR own shapes
 			saveCanvasToSession();
+			emitWhiteboardSnapshot();
 		}
 	};
 
@@ -333,6 +379,7 @@ const Whiteboard = ({ roomId, userColors }) => {
 			});
 			// Only save YOUR own fill operations
 			saveCanvasToSession();
+			emitWhiteboardSnapshot();
 		}
 	};
 
@@ -456,7 +503,7 @@ const Whiteboard = ({ roomId, userColors }) => {
 				onMouseMove={handleMouseMove}
 				onMouseUp={handleMouseUp}
 				onMouseOut={handleMouseUp}
-				className="border border-gray-300 rounded bg-white"
+				className="block w-full max-w-[1000px] border border-gray-300 rounded bg-white"
 			></canvas>
 
 			{/* toolbar under canvas */}
