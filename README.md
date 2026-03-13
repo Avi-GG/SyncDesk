@@ -152,7 +152,7 @@ collab/
 
    ```bash
    git clone <repository-url>
-   cd collab
+   cd SYNCDESK
    ```
 
 2. **Install backend dependencies**
